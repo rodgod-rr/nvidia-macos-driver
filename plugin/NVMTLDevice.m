@@ -570,6 +570,9 @@ static void nvmtl_nvencvt_register(bool decodersOnly)
         char gen[32] = "";
         bool haveGen = nvmtl_gpu_profile_string(CFSTR("generation"), gen, sizeof gen);
         if (!nvmtl_nvencvt_selected(getenv("NVMTL_NVENCVT"), me, haveGen ? gen : NULL)) return;
+        // G15 fork: o libnvencvt registra decodificadores tambem (rating 1100, acima do nosso) - so sob pedido, como o
+        // NVDEC. Sem pedido os codificadores NVENC seguem pelo registro proprio (nvmtl_nvenc_register, rating 1000).
+        if (!nvmtl_g15_nvdec_wanted(me)) { nvlog("nvencvt: sem pedido de NVDEC - nao registra em %s", me); return; }
         if (!strcmp(me, "WindowServer")) return;     // the codec registrars all stay out of it
         Dl_info di;
         if (!dladdr((const void *)nvmtl_nvencvt_register, &di) || !di.dli_fname) { nvlog("nvencvt: dladdr failed - not registering"); return; }

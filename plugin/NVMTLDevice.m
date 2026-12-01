@@ -379,12 +379,59 @@ static bool nvmtl_decode_is_delegated(const char *me)
     CFStringRef ident = main ? CFBundleGetIdentifier(main) : NULL;
     return ident && CFStringHasPrefix(ident, CFSTR("com.apple."));
 }
+// G15 fork (01/12/2026): NVDEC so sob pedido. Com a lista "*" do nvmtl-allow todo processo registrava os decodificadores
+// NVDEC (rating 1000) e o VideoToolbox os escolhia como "hardware" antes do da Apple: o video ia para a RTX (destile na
+// CPU, ~11x a CPU do VCS da UHD no HEVC 4K) e a placa saia do GC6. Agora so registra quando o processo pede:
+//   - G15_NVDEC=1 no ambiente (a build release apaga NVMTL_*, nao G15_*);
+//   - o nome do processo (inteiro, ou '*') em /Library/GPUBundles/nvdec-allow.txt ('#' comenta);
+//   - o app prefere a GPU removivel ("Preferir GPU externa" ou GPUSelectionPolicy=preferRemovable, IOSurfaceCopyGPUPolicies).
+// Sem nada disso, o VideoToolbox fica com o decodificador da Apple (VCS da UHD, VTDecoderXPCService).
+static bool nvmtl_g15_nvdec_wanted(const char *me)
+{
+    static int wanted = -1;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *why = NULL;
+        const char *e = getenv("G15_NVDEC");
+        if (e && *e && strcmp(e, "0")) why = "G15_NVDEC";
+        if (!why && me) {
+            FILE *f = fopen("/Library/GPUBundles/nvdec-allow.txt", "r");
+            if (f) {
+                char line[256];
+                while (!why && fgets(line, sizeof line, f)) {
+                    char *nl = strpbrk(line, "\r\n"); if (nl) *nl = 0;
+                    char *p = line; while (*p == ' ' || *p == '\t') p++;
+                    if (!*p || *p == '#') continue;
+                    if (!strcmp(p, "*") || !strcmp(p, me)) why = "nvdec-allow.txt";
+                }
+                fclose(f);
+            }
+        }
+        if (!why) {
+            typedef CFTypeRef (*PolFn)(void);
+            PolFn pol = (PolFn)dlsym(RTLD_DEFAULT, "IOSurfaceCopyGPUPolicies");
+            CFTypeRef d = pol ? pol() : NULL;
+            if (d) {
+                if (CFGetTypeID(d) == CFDictionaryGetTypeID()) {
+                    CFTypeRef v = CFDictionaryGetValue((CFDictionaryRef)d, CFSTR("GPUSelectionPolicy"));
+                    if (v && CFGetTypeID(v) == CFStringGetTypeID() && CFEqual(v, CFSTR("preferRemovable"))) why = "preferRemovable";
+                }
+                CFRelease(d);
+            }
+        }
+        wanted = why != NULL;
+        nvlog("nvdec: G15 sob pedido: %s em %s%s%s", why ? "PEDIDO" : "sem pedido, nao registra", me ? me : "?",
+              why ? " por " : "", why ? why : "");
+    });
+    return wanted > 0;
+}
 static void nvmtl_nvdec_register(void)
 {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         const char *me = getprogname();
         if (getenv("NVMTL_NO_NVDEC")) { nvlog("nvdec: NVMTL_NO_NVDEC set - not registering in %s", me); return; }
+        if (!nvmtl_g15_nvdec_wanted(me)) return;   /* G15 fork: NVDEC so sob pedido */
         if (!strcmp(me, "WindowServer")) return;
         if (nvmtl_decode_is_delegated(me)) {
             nvlog("nvdec: %s is a sandboxed Apple process - not registering in-process H.264 decoder (delegates to VTDecoderXPCService)", me);
@@ -553,6 +600,7 @@ static void nvmtl_nvdec_hevc_register(void)
     dispatch_once(&once, ^{
         const char *me = getprogname();
         if (getenv("NVMTL_NO_NVDEC_HEVC")) { nvlog("nvdec: NVMTL_NO_NVDEC_HEVC set - not registering HEVC in %s", me); return; }
+        if (!nvmtl_g15_nvdec_wanted(me)) return;   /* G15 fork: NVDEC so sob pedido */
         if (!strcmp(me, "WindowServer")) return;
         if (nvmtl_decode_is_delegated(me)) {
             nvlog("nvdec: %s is a sandboxed Apple process - not registering in-process HEVC decoder (delegates to VTDecoderXPCService)", me);
